@@ -20,22 +20,12 @@ function Reportgarbage({ Addreport }) {
 
         try {
 
-            const loggedUser = JSON.parse(
-                localStorage.getItem("user")
-            );
-
-            if (!loggedUser) {
-                setError("Please login first");
-                return;
-            }
-
             const newreport = {
                 reportid: Number(reportid),
                 area: area,
                 landmark: landmark,
                 description: description,
                 wasteType: wastetype,
-                userId: loggedUser.userid,
                 date: date
             };
 

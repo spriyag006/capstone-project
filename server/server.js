@@ -1,30 +1,54 @@
+require("dotenv").config();
 const express = require("express");
 const mongoose = require("mongoose");
 const cors = require("cors");
+const {
+    hashPassword,
+    isHashedPassword,
+    verifyPassword,
+    signToken,
+    verifyToken
+} = require("./security");
 
 const app = express();
-const PORT = 5000;
+const PORT = process.env.PORT || 5000;
 
 app.use(express.json());
 
+// Basic response hardening headers
+app.use((req, res, next) => {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("X-Frame-Options", "SAMEORIGIN");
+    res.setHeader("Referrer-Policy", "no-referrer");
+    next();
+});
+
 app.use(cors({
-    origin: "http://localhost:3000",
+    origin: process.env.CLIENT_ORIGIN || "http://localhost:3000",
     credentials: true,
     methods: ["GET", "POST", "PUT", "DELETE", "PATCH"]
 }));
 
 // MongoDB Connection
-mongoose.connect("mongodb://localhost:27017/waste-management")
-    .then(() => {
-        console.log("MongoDB connected successfully");
+if (require.main === module) {
+    if (!process.env.MONGO_URI) {
+        console.error("MONGO_URI is missing");
+        process.exit(1);
+    }
 
-        app.listen(PORT, () => {
-            console.log(`Server running on port ${PORT}`);
+    mongoose.connect(process.env.MONGO_URI)
+        .then(() => {
+            console.log("MongoDB Atlas connected successfully");
+
+            app.listen(PORT, () => {
+                console.log(`Server running on port ${PORT}`);
+            });
+        })
+        .catch(error => {
+            console.log("MongoDB connection error:", error);
+            process.exit(1);
         });
-    })
-    .catch(error => {
-        console.log("The connection error:", error);
-    });
+}
 
 
 // USER SCHEMA
@@ -97,6 +121,55 @@ const User = mongoose.model("User", userschema);
 const Wastereport = mongoose.model("Wastereport", wastereportschema);
 
 
+// AUTHENTICATION & AUTHORIZATION MIDDLEWARE
+
+async function authenticate(req, res, next) {
+
+    try {
+        const header = req.headers.authorization || "";
+        const token = header.startsWith("Bearer ") ? header.slice(7) : null;
+        const payload = verifyToken(token);
+
+        if (!payload) {
+            return res.status(401).json({
+                message: "Authentication required or session expired"
+            });
+        }
+
+        // Always resolve the current user from the database so the role cannot
+        // be forged or stale.
+        const user = await User.findOne({ userid: Number(payload.userid) });
+
+        if (!user || user.role !== payload.role) {
+            return res.status(401).json({
+                message: "Invalid or expired session"
+            });
+        }
+
+        req.authUser = user;
+        next();
+
+    } catch (error) {
+        return res.status(500).json({ message: error.message });
+    }
+
+}
+
+function requireAdmin(req, res, next) {
+    if (req.authUser.role !== "admin") {
+        return res.status(403).json({
+            message: "Admin access required"
+        });
+    }
+    next();
+}
+
+function isOwner(report, user) {
+    return Boolean(report.reportedBy) &&
+        String(report.reportedBy) === String(user._id);
+}
+
+
 // HOME API
 
 app.get("/", (req, res) => {
@@ -113,21 +186,42 @@ app.post("/register", async (req, res) => {
         const { userid, username, email, password, role } = req.body;
 
         // Check all fields
-        if (!userid || !username || !email || !password || !role) {
+        if (!userid || !username || !email || !password) {
             return res.status(400).json({
                 message: "Please fill all fields"
             });
         }
 
-        // User ID must be a number
-        if (Number.isNaN(Number(userid))) {
+        // User ID must be a positive integer
+        const numericId = Number(userid);
+        if (!Number.isInteger(numericId) || numericId <= 0) {
             return res.status(400).json({
-                message: "User ID must be a number"
+                message: "User ID must be a positive number"
             });
         }
 
-        // Check valid role
-        if (!["user", "admin"].includes(role)) {
+        // Basic email validation
+        if (typeof email !== "string" || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+            return res.status(400).json({
+                message: "Please enter a valid email address"
+            });
+        }
+
+        // Password strength check
+        if (typeof password !== "string" || password.length < 6) {
+            return res.status(400).json({
+                message: "Password must contain at least 6 characters"
+            });
+        }
+
+        // Admin accounts cannot be created through public registration
+        if (String(role || "user").toLowerCase() === "admin") {
+            return res.status(403).json({
+                message: "Admin self-registration is not allowed"
+            });
+        }
+
+        if (role && String(role).toLowerCase() !== "user") {
             return res.status(400).json({
                 message: "Invalid role selected"
             });
@@ -136,8 +230,8 @@ app.post("/register", async (req, res) => {
         // Check existing User ID or Email
         const existingUser = await User.findOne({
             $or: [
-                { userid: Number(userid) },
-                { email: email }
+                { userid: numericId },
+                { email: email.trim() }
             ]
         });
 
@@ -147,13 +241,16 @@ app.post("/register", async (req, res) => {
             });
         }
 
+        // Store a salted hash instead of the plaintext password
+        const passwordHash = await hashPassword(password);
+
         // Create new user
         const user = await User.create({
-            userid: Number(userid),
-            username,
-            email,
-            password,
-            role
+            userid: numericId,
+            username: String(username).trim(),
+            email: email.trim(),
+            password: passwordHash,
+            role: "user"
         });
 
         res.status(201).json({
@@ -205,11 +302,18 @@ app.post("/login", async (req, res) => {
             });
         }
 
-        // Check password
-        if (user.password !== password) {
+        // Check hashed password
+        const validPassword = await verifyPassword(password, user.password);
+        if (!validPassword) {
             return res.status(401).json({
                 message: "Invalid User ID or Password"
             });
+        }
+
+        // Upgrade legacy plaintext passwords to a salted hash on successful login
+        if (!isHashedPassword(user.password)) {
+            user.password = await hashPassword(password);
+            await user.save();
         }
 
         // Check selected role
@@ -222,6 +326,7 @@ app.post("/login", async (req, res) => {
         // Successful Login
         res.json({
             message: "Login successful",
+            token: signToken(user),
             user: {
                 userid: user.userid,
                 username: user.username,
@@ -240,21 +345,12 @@ app.post("/login", async (req, res) => {
 });
 
 
-// CREATE WASTE REPORT
+// CREATE WASTE REPORT (any authenticated user)
 
-app.post("/reports", async (req, res) => {
+app.post("/reports", authenticate, async (req, res) => {  // authenticate-user login panirukararu nu  chck panum 
+
 
     try {
-
-        const user = await User.findOne({
-            userid: Number(req.body.userId)
-        });
-
-        if (!user) {
-            return res.status(404).json({
-                message: "User not found"
-            });
-        }
 
         const report = await Wastereport.create({
             reportid: Number(req.body.reportid),
@@ -262,7 +358,7 @@ app.post("/reports", async (req, res) => {
             landmark: req.body.landmark,
             description: req.body.description,
             wasteType: req.body.wasteType,
-            reportedBy: user._id,
+            reportedBy: req.authUser._id,
             status: "Reported",
             date: req.body.date ? new Date(req.body.date) : new Date()
         });
@@ -283,25 +379,14 @@ app.post("/reports", async (req, res) => {
 });
 
 
-// VIEW MY REPORTS
-// Example: http://localhost:5000/reports/my?userId=101
+// VIEW MY REPORTS (based on the authenticated user, not query parameters)
 
-app.get("/reports/my", async (req, res) => {
+app.get("/reports/my", authenticate, async (req, res) => {
 
     try {
 
-        const user = await User.findOne({
-            userid: Number(req.query.userId)
-        });
-
-        if (!user) {
-            return res.status(404).json({
-                message: "User not found"
-            });
-        }
-
         const reports = await Wastereport.find({
-            reportedBy: user._id
+            reportedBy: req.authUser._id  //after the token verification it keeps the detail in authUser
         }).populate("reportedBy", "userid username email");
 
         res.json(reports);
@@ -317,9 +402,9 @@ app.get("/reports/my", async (req, res) => {
 });
 
 
-// VIEW ALL REPORTS
+// VIEW ALL REPORTS (admin only)
 
-app.get("/reports", async (req, res) => {
+app.get("/reports", authenticate, requireAdmin, async (req, res) => {
 
     try {
 
@@ -339,9 +424,9 @@ app.get("/reports", async (req, res) => {
 });
 
 
-// VIEW ONE REPORT BY MONGODB _id
+// VIEW ONE REPORT BY MONGODB _id (owner or admin)
 
-app.get("/reports/:id", async (req, res) => {
+app.get("/reports/:id", authenticate, async (req, res) => {
 
     try {
 
@@ -351,6 +436,12 @@ app.get("/reports/:id", async (req, res) => {
         if (!report) {
             return res.status(404).json({
                 message: "Report not found"
+            });
+        }
+
+        if (req.authUser.role !== "admin" && !isOwner(report, req.authUser)) {
+            return res.status(403).json({
+                message: "You cannot view this report"
             });
         }
 
@@ -367,21 +458,11 @@ app.get("/reports/:id", async (req, res) => {
 });
 
 
-// EDIT REPORT
+// EDIT REPORT (owner only, while status is Reported)
 
-app.put("/reports/:reportid", async (req, res) => {
+app.put("/reports/:reportid", authenticate, async (req, res) => {
 
     try {
-
-        const user = await User.findOne({
-            userid: Number(req.body.userId)
-        });
-
-        if (!user) {
-            return res.status(404).json({
-                message: "User not found"
-            });
-        }
 
         const report = await Wastereport.findOne({
             reportid: Number(req.params.reportid)
@@ -390,6 +471,12 @@ app.put("/reports/:reportid", async (req, res) => {
         if (!report) {
             return res.status(404).json({
                 message: "Report not found"
+            });
+        }
+
+        if (!isOwner(report, req.authUser)) {
+            return res.status(403).json({
+                message: "You cannot edit this report"
             });
         }
 
@@ -402,7 +489,7 @@ app.put("/reports/:reportid", async (req, res) => {
         const updatedReport = await Wastereport.findOneAndUpdate(
             {
                 reportid: Number(req.params.reportid),
-                reportedBy: user._id
+                reportedBy: req.authUser._id
             },
             {
                 area: req.body.area,
@@ -410,14 +497,8 @@ app.put("/reports/:reportid", async (req, res) => {
                 description: req.body.description,
                 wasteType: req.body.wasteType
             },
-            { new: true }
+            { new: true } //return the updated document
         );
-
-        if (!updatedReport) {
-            return res.status(403).json({
-                message: "You cannot edit this report"
-            });
-        }
 
         res.json({
             message: "Report updated successfully",
@@ -435,9 +516,9 @@ app.put("/reports/:reportid", async (req, res) => {
 });
 
 
-// UPDATE REPORT STATUS
+// UPDATE REPORT STATUS (admin only)
 
-app.patch("/reports/:reportid/status", async (req, res) => {
+app.patch("/reports/:reportid/status", authenticate, requireAdmin, async (req, res) => {
 
     try {
 
@@ -476,9 +557,9 @@ app.patch("/reports/:reportid/status", async (req, res) => {
 });
 
 
-// DELETE REPORT
+// DELETE REPORT (admin can delete any, user can delete own Reported reports)
 
-app.delete("/reports/:reportid", async (req, res) => {
+app.delete("/reports/:reportid", authenticate, async (req, res) => {
 
     try {
 
@@ -492,8 +573,7 @@ app.delete("/reports/:reportid", async (req, res) => {
             });
         }
 
-        // Admin can delete any report
-        if (req.body.role === "admin") {
+        if (req.authUser.role === "admin") {
 
             await Wastereport.findOneAndDelete({
                 reportid: Number(req.params.reportid)
@@ -501,13 +581,9 @@ app.delete("/reports/:reportid", async (req, res) => {
 
         } else {
 
-            const user = await User.findOne({
-                userid: Number(req.body.userId)
-            });
-
-            if (!user) {
-                return res.status(404).json({
-                    message: "User not found"
+            if (!isOwner(report, req.authUser)) {
+                return res.status(403).json({
+                    message: "You cannot delete this report"
                 });
             }
 
@@ -517,16 +593,10 @@ app.delete("/reports/:reportid", async (req, res) => {
                 });
             }
 
-            const deletedReport = await Wastereport.findOneAndDelete({
+            await Wastereport.findOneAndDelete({
                 reportid: Number(req.params.reportid),
-                reportedBy: user._id
+                reportedBy: req.authUser._id
             });
-
-            if (!deletedReport) {
-                return res.status(403).json({
-                    message: "You cannot delete this report"
-                });
-            }
 
         }
 
@@ -543,3 +613,6 @@ app.delete("/reports/:reportid", async (req, res) => {
     }
 
 });
+
+
+module.exports = app;

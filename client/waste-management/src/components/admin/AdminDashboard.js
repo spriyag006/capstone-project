@@ -3,7 +3,7 @@ import React from "react";
 import { useNavigate } from "react-router-dom";
 
 
-function AdminDashboard({reports}) {
+function AdminDashboard({reports, onLogout}) {
     const navigate = useNavigate();
     
     const totalReports = reports.length;
@@ -25,6 +25,7 @@ function AdminDashboard({reports}) {
             </div>
             <div>
               <button onClick={()=>navigate("/allreports")}>View Reports</button>
+              <button onClick={onLogout}>Logout</button>
 
             </div>
         </div>

@@ -1,10 +1,10 @@
 import React from "react";
 import { useNavigate } from "react-router-dom";
 
-function UserDashboard({ reports }) {
+function UserDashboard({ reports, onLogout }) {
     const navigate = useNavigate();
 
-    const user = JSON.parse(localStorage.getItem("user"));
+    const user = JSON.parse(localStorage.getItem("user") || "null");
 
     const myReports = reports.filter(
         (report) => Number(report.reportedBy?.userid) === Number(user?.userid)
@@ -33,6 +33,9 @@ function UserDashboard({ reports }) {
                 </button>
                 <button onClick={() => navigate("/myreport")}>
                     My Reports
+                </button>
+                <button onClick={onLogout}>
+                    Logout
                 </button>
             </div>
         </div>

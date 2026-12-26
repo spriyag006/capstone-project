@@ -1,6 +1,5 @@
-
 import React, { useState, useEffect } from "react";
-import { BrowserRouter, Routes, Route } from "react-router-dom";
+import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 
 import LoginHome from "./components/login";
 import Register from "./components/Register";
@@ -16,24 +15,48 @@ import StatusUpdate from "./components/admin/StatusUpdate";
 
 import {
     fetchAllReports,
+    fetchMyReports,
     addReportToDB,
     updateReportInDB,
-    deleteReportFromDB
+    deleteReportFromDB,
+    clearAuthSession,
+    getAuthToken,
+    getStoredUser
 } from "./services/apiService";
 
 import "./App.css";
 
-function App() {
+function ProtectedRoute({ role, children }) {
+    const token = getAuthToken();
+    const user = getStoredUser();
+
+    if (!token || !user || (role && user.role !== role)) {
+        return <Navigate to="/" replace />;
+    }
+
+    return children;
+}
+
+function AppRoutes() {
 
     const [reports, setReports] = useState([]);
 
-    // Fetch reports from MongoDB
+    // Fetch only the reports the logged-in role is allowed to see
     const loadReports = async () => {
         try {
-            const response = await fetchAllReports();
+            const user = getStoredUser();
+            if (!getAuthToken() || !user) {
+                setReports([]);
+                return;
+            }
+
+            const response = user.role === "admin"
+                ? await fetchAllReports()
+                : await fetchMyReports();
+
             setReports(response.data);
         } catch (error) {
-            console.log("Fetch Error:", error);
+            console.log("Fetch Error:", error.response?.data || error.message);
         }
     };
 
@@ -41,26 +64,22 @@ function App() {
         loadReports();
     }, []);
 
+    const logout = () => {
+        clearAuthSession();
+        setReports([]);
+    };
+
     // Add Report
     const Addreport = async (newreport) => {
         try {
             const response = await addReportToDB(newreport);
-
-            // IMPORTANT: Backend returns report inside response.data.report
-            const savedReport = response.data.report;
-
             await loadReports();
-
-            return savedReport;
-
-            return savedReport;
-
+            return response.data.report;
         } catch (error) {
             console.log(
                 "Add Report Error:",
                 error.response?.data || error.message
             );
-
             throw error;
         }
     };
@@ -68,109 +87,124 @@ function App() {
     // Edit Report
     const updateReport = async (updatedReport) => {
         try {
-            const response = await updateReportInDB(
-                updatedReport.reportid,
-                {
-                    userId: JSON.parse(localStorage.getItem("user"))?.userid,
-                    area: updatedReport.area,
-                    landmark: updatedReport.landmark,
-                    description: updatedReport.description,
-                    wasteType: updatedReport.wasteType
-                }
-            );
+            const response = await updateReportInDB(updatedReport.reportid, {
+                area: updatedReport.area,
+                landmark: updatedReport.landmark,
+                description: updatedReport.description,
+                wasteType: updatedReport.wasteType
+            });
 
             await loadReports();
-
             return response.data;
-
         } catch (error) {
             console.log("Update Error:", error.response?.data || error.message);
             throw error;
         }
     };
 
-    // Update Status
-    
-
     // Delete Report
     const deleteReport = async (reportid) => {
-    try {
-        const user = JSON.parse(localStorage.getItem("user"));
+        try {
+            await deleteReportFromDB(reportid);
+            await loadReports();
+        } catch (error) {
+            console.log("Delete Error:", error.response?.data || error.message);
+            throw error;
+        }
+    };
 
-        await deleteReportFromDB(reportid, {
-            userId: user?.userid,
-            role: user?.role
-        });
-
-        await loadReports();
-
-    } catch (error) {
-        console.log("Delete Error:", error.response?.data || error.message);
-        throw error;
-    }
-};
     return (
-        <BrowserRouter>
-            <Routes>
+        <Routes>
 
-                <Route path="/" element={<LoginHome />} />
-                <Route path="/register" element={<Register />} />
-                <Route path="/login" element={<LoginHome />} />
+            <Route path="/" element={<LoginHome />} />
+            <Route path="/login" element={<LoginHome />} />
+            <Route path="/register" element={<Register />} />
 
-                {/* User Pages */}
-                <Route
-                    path="/userdashboard"
-                    element={<UserDashboard reports={reports} />}
-                />
+            {/* User Pages */}
+            <Route
+                path="/userdashboard"
+                element={
+                    <ProtectedRoute role="user">
+                        <UserDashboard reports={reports} onLogout={logout} />
+                    </ProtectedRoute>
+                }
+            />
 
-                <Route
-                    path="/reportgarbage"
-                    element={<Reportgarbage Addreport={Addreport} />}
-                />
+            <Route
+                path="/reportgarbage"
+                element={
+                    <ProtectedRoute role="user">
+                        <Reportgarbage Addreport={Addreport} />
+                    </ProtectedRoute>
+                }
+            />
 
-                <Route
-                    path="/myreport"
-                    element={
+            <Route
+                path="/myreport"
+                element={
+                    <ProtectedRoute role="user">
                         <MyReport
                             reports={reports}
                             updateReport={updateReport}
                             deleteReport={deleteReport}
                         />
-                    }
-                />
+                    </ProtectedRoute>
+                }
+            />
 
-                {/* Admin Pages */}
-                <Route
-                    path="/admindashboard"
-                    element={<AdminDashboard reports={reports} />}
-                />
+            {/* Admin Pages */}
+            <Route
+                path="/admindashboard"
+                element={
+                    <ProtectedRoute role="admin">
+                        <AdminDashboard reports={reports} onLogout={logout} />
+                    </ProtectedRoute>
+                }
+            />
 
-                <Route
-                    path="/allreports"
-                    element={<AllReports reports={reports} />}
-                />
+            <Route
+                path="/allreports"
+                element={
+                    <ProtectedRoute role="admin">
+                        <AllReports reports={reports} />
+                    </ProtectedRoute>
+                }
+            />
 
-                <Route
-                    path="/reportdetails/:id"
-                    element={
+            <Route
+                path="/reportdetails/:id"
+                element={
+                    <ProtectedRoute role="admin">
                         <ReportDetails
                             reports={reports}
                             deleteReport={deleteReport}
                         />
-                    }
-                />
+                    </ProtectedRoute>
+                }
+            />
 
-                <Route
-                    path="/statusupdate/:id"
-                    element={
+            <Route
+                path="/statusupdate/:id"
+                element={
+                    <ProtectedRoute role="admin">
                         <StatusUpdate
                             reports={reports}
-                             refreshReports={loadReports}
+                            refreshReports={loadReports}
                         />
-                    }
-                />
+                    </ProtectedRoute>
+                }
+            />
 
-            </Routes>
+            <Route path="*" element={<Navigate to="/" replace />} />
+
+        </Routes>
+    );
+}
+
+function App() {
+    return (
+        <BrowserRouter>
+            <AppRoutes />
         </BrowserRouter>
     );
 }

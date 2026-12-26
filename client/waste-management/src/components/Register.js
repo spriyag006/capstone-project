@@ -1,7 +1,7 @@
 
 import React, { useState } from "react";
 import { useNavigate, Link } from "react-router-dom";
-import axios from "axios";
+import { registerUser } from "../services/apiService";
 
 function Register() {
 
@@ -12,7 +12,6 @@ function Register() {
     const [email, setEmail] = useState("");
     const [password, setPassword] = useState("");
     const [confirmPassword, setConfirmPassword] = useState("");
-    const [role, setRole] = useState("");
     const [error, setError] = useState("");
 
     const handleRegister = async (event) => {
@@ -37,16 +36,13 @@ function Register() {
              userid: Number(userid),
              email: email.trim(),
              password: password,
-            role: role
+            role: "user"
         };
 
         try {
 
             // Send data to backend
-            const response = await axios.post(
-                "http://localhost:5000/register",
-                newUser
-            );
+            const response = await registerUser(newUser);
 
             alert(response.data.message);
 
@@ -134,17 +130,7 @@ function Register() {
                         }
                         required
                     />
-                    <label>Select Role</label>
-
-                    <select
-                    value={role}
-                    onChange={(event) => setRole(event.target.value)}
-                    required
-                        >
-                    <option value="">Select Role</option>
-                    <option value="user">User</option>
-                    <option value="admin">Admin</option>
-                    </select>
+                    <p>Accounts are registered as regular users.</p>
 
                     <button type="submit">
                         Register

@@ -1,7 +1,7 @@
 
 import React, { useState } from "react";
 import { useNavigate, Link } from "react-router-dom";
-import axios from "axios";
+import { loginUser, saveAuthSession } from "../services/apiService";
 
 function LoginHome() {
 
@@ -26,17 +26,14 @@ function LoginHome() {
         try {
 
             // Send User ID, Password and Role
-            const response = await axios.post(
-                "http://localhost:5000/login",
-                {
-                    userid: Number(userid),
-                    password: password,
-                    role: role.toLowerCase()
-                }
-            );
+            const response = await loginUser({
+                userid: Number(userid),
+                password: password,
+                role: role.toLowerCase()
+            });
 
-            const user = response.data.user;
-            localStorage.setItem("user", JSON.stringify(user));
+            const { token, user } = response.data;
+            saveAuthSession(token, user);
             // Admin Login
             if (user.role === "admin") {
 
