@@ -1,6 +1,6 @@
 import axios from "axios";
 
-const API_URL = "http://localhost:5000/";
+const API_URL = "https://waste-management-api-4q8d.onrender.com";
 const TOKEN_KEY = "authToken";
 const USER_KEY = "user";
 
